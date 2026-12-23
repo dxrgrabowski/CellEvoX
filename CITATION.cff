@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use CellEvoX in your research, please cite it using the metadata below."
+type: software
+title: "CellEvoX"
+abstract: >-
+  CellEvoX is a stochastic clonal-population simulator for studying mutation,
+  selection, and lineage dynamics under a soft carrying capacity.
+authors:
+  - family-names: Grabowski
+    given-names: Dawid
+    orcid: "https://orcid.org/0009-0005-9502-3057"
+  - family-names: Łabaj
+    given-names: Wojciech
+    orcid: "https://orcid.org/0000-0002-9589-2341"
+repository-code: "https://github.com/dxrgrabowski/CellEvoX"
+license: Apache-2.0
