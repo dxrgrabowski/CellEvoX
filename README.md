@@ -43,6 +43,15 @@ see [ADR-0007](docs/adr/0007-build-portability.md) for portability flags). Build
 prerequisites, runtime dependencies and environment settings are in
 [docs/runbook.md](docs/runbook.md#build).
 
+## Credits
+
+- **Author / Lead Developer:** Dawid Grabowski
+  ([ORCID](https://orcid.org/0009-0005-9502-3057),
+  [LinkedIn](https://www.linkedin.com/in/dawidgraabowski))
+- **Supervision / Initial concept:** Wojciech Łabaj
+  ([ORCID](https://orcid.org/0000-0002-9589-2341),
+  [GitHub](https://github.com/WojciechLabaj))
+
 ## Contact
 
 Dawid Grabowski — dxrsoftware@gmail.com
