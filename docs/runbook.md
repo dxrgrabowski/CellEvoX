@@ -412,19 +412,23 @@ retired, delete that file; nothing else depends on it. Rationale: ADR-0010.
 `.github/workflows/resolve-review-threads.yml` automates the `Fixed in <sha>`
 (and `Addressed in <sha>`) bookkeeping contract from `AGENTS.md` for
 bot-authored threads on non-draft, same-repository pull requests. It triggers
-on `pull_request` (`synchronize`, `ready_for_review`),
-`pull_request_review_comment` (`created`, `edited`), and `pull_request_review`
-(`submitted`), never checks out PR code, and requires `contents: write` plus
-`pull-requests: write` on its single job because GitHub gates GraphQL
-`resolveReviewThread` behind `contents: write`. It fails closed on PRs above
-GitHub's 250-commit API cap, merge commits, commits hitting the 3000-file REST
-cap when the flagged path is absent from the returned files (logged as truncated
-rather than as an untouched file), ambiguous SHAs, later `Deferred` /
-`Not applicable` markers, mid-run PR head or disposition changes, and threads
-reopened by hand after an earlier automated close for the same commit (tracked
-via the sticky audit comment). Run its local unit tests (requires Python 3 and
-Node, no network) with:
+on `pull_request` (`synchronize`, `ready_for_review`) and
+`pull_request_review_comment` (`created`, `edited`), never checks out PR code,
+and requires `contents: write` plus `pull-requests: write` on its single job
+because GitHub gates GraphQL `resolveReviewThread` behind `contents: write`. It
+fails closed on PRs above GitHub's 250-commit API cap, merge commits, commits
+hitting the 3000-file REST cap when the flagged path is absent from the
+returned files (logged as truncated rather than as an untouched file),
+ambiguous SHAs, later `Deferred` / `Not applicable` markers, mid-run PR head or
+disposition changes, and threads reopened by hand after an earlier automated
+close for the same commit (tracked via the sticky audit comment; re-closing
+such a thread for the same SHA requires manual resolution). The test suite
+extracts and executes the inline workflow script in Node against mocked GitHub
+REST/GraphQL APIs (requires Python 3 and Node, no network) and runs in CI's
+`review-tools` job:
 
 ```bash
+python3 -m pytest -q tools/test_resolve_review_threads.py
+# or stdlib-only without pytest:
 python3 -m unittest -v tools/test_resolve_review_threads.py
 ```

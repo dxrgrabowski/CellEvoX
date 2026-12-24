@@ -235,7 +235,7 @@ const github = {
 };
 
 const run = async () => {
-  __SCRIPT_BODY__
+  /*__CELLEVOX_WORKFLOW_SCRIPT_BODY__*/
 };
 
 run().then(() => {
@@ -250,19 +250,23 @@ run().then(() => {
   process.stderr.write(String(err && err.stack || err));
   process.exit(1);
 });
-""".replace("__SCRIPT_BODY__", script_body)
+""".replace("/*__CELLEVOX_WORKFLOW_SCRIPT_BODY__*/", script_body, 1)
 
-    proc = subprocess.run(
-        ["node", "-e", harness],
-        input=json.dumps(scenario),
-        env={
-            **os.environ,
-            "PR_NUMBER": "73",
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=True) as tmp:
+        tmp.write(harness)
+        tmp.flush()
+        proc = subprocess.run(
+            ["node", tmp.name],
+            input=json.dumps(scenario),
+            env={
+                **os.environ,
+                "PR_NUMBER": "73",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
     if proc.returncode != 0:
         raise AssertionError(f"Node execution failed (rc={proc.returncode}):\n{proc.stderr}")
     return json.loads(proc.stdout)
@@ -291,23 +295,32 @@ def _human_comment(
 class TestResolveReviewThreadsWorkflow(unittest.TestCase):
     def test_workflow_static_wiring_and_security_invariants(self) -> None:
         text = WORKFLOW.read_text()
-        # Triggers cover pushes, review thread replies, and submitted reviews,
-        # and do NOT use the dangerous issue_comment trigger.
+        # Triggers cover pushes and review thread replies (without duplicate
+        # pull_request_review runs or the dangerous issue_comment trigger).
         self.assertIn("pull_request:", text)
         self.assertIn("pull_request_review_comment:", text)
-        self.assertIn("pull_request_review:", text)
+        self.assertNotIn("pull_request_review:", text)
         self.assertNotIn("issue_comment:", text)
         # Workflow-level permissions are empty; job grants contents: write +
-        # pull-requests: write (required by GraphQL resolveReviewThread).
+        # pull-requests: write (parsed order-agnostically).
         self.assertRegex(text, r"(?m)^permissions:\s*\{\}\s*$")
-        self.assertRegex(text, r"(?m)^    permissions:\n(?:      #.*\n)*      contents: write\n      pull-requests: write\s*$")
+        perm_block = re.search(
+            r"(?m)^    permissions:\n((?:      (?:#.*|[a-z-]+:\s*\S+)\n)+)",
+            text,
+        )
+        assert perm_block is not None
+        job_perms = dict(re.findall(r"^\s+([a-z-]+):\s*(\S+)\s*$", perm_block.group(1), re.M))
+        self.assertEqual(job_perms, {"contents": "write", "pull-requests": "write"})
         # Concurrency lives at job level (not top level) so runs skipped by
         # `if:` do not join the group and evict pending legitimate runs.
         self.assertNotRegex(text, r"(?m)^concurrency:")
-        self.assertRegex(text, r"(?m)^    concurrency:\n      group: resolve-review-threads-\$\{\{ github\.event\.pull_request\.number \}\}\n      cancel-in-progress: false\s*$")
+        self.assertRegex(
+            text,
+            r"(?m)^    concurrency:\n      group: resolve-review-threads-\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}\n      cancel-in-progress: false\s*$",
+        )
         # Action is pinned to a full 40-char commit SHA, not a mutable major tag.
         self.assertRegex(text, r"actions/github-script@[0-9a-f]{40}\b")
-        self.assertNotIn("actions/github-script@v7", text)
+        self.assertNotRegex(text, r"actions/github-script@v\d+")
         # Never checks out PR code.
         self.assertNotIn("actions/checkout", text)
         # Job-level guard filters drafts, forks, bots, non-replies, and untrusted commenters.
@@ -355,7 +368,7 @@ class TestResolveReviewThreadsWorkflow(unittest.TestCase):
                     "path": "src/a.cpp",
                     "comments": [
                         _bot_comment("Finding on a.cpp"),
-                        _human_comment("Fixed in abcdef1"),
+                        _human_comment("Fixed in abcdef1111"),
                     ],
                 },
                 {
@@ -882,6 +895,40 @@ class TestResolveReviewThreadsWorkflow(unittest.TestCase):
         self.assertEqual(reopen_after_trim["resolvedThreadIds"], [])
         self.assertTrue(any("later reopened" in m for m in reopen_after_trim["logs"]["info"]))
 
+        # When the prior audit comment had no omitted line yet, trimming starts
+        # the omitted count cleanly from 0.
+        prior_no_omitted = "\n".join([
+            "<!-- cellevox-resolve-review-threads -->",
+            "### Review thread resolution",
+            "",
+            "Resolved 600 bot review threads across this PR.",
+            "",
+            *prior_entries,
+            "",
+            "_Bookkeeping only._",
+        ])
+        first_trim = _run_workflow_script({
+            "commits": [sha2],
+            "commitFiles": {sha2: [{"filename": "src/newest.cpp"}]},
+            "issueComments": [
+                {"id": 43, "user": {"type": "Bot"}, "body": prior_no_omitted},
+            ],
+            "threads": [
+                {
+                    "id": "T_FIRST_TRIM",
+                    "path": "src/newest.cpp",
+                    "comments": [_bot_comment("Finding"), _human_comment("Fixed in 2222222")],
+                },
+            ],
+        })
+        self.assertEqual(len(first_trim["updatedComments"]), 1)
+        body_first = first_trim["updatedComments"][0]["body"]
+        self.assertIn("Resolved 601 bot review threads", body_first)
+        first_omitted = re.search(r"- … (\d+) earlier entries omitted", body_first)
+        assert first_omitted is not None
+        first_kept = sum(1 for line in body_first.splitlines() if line.startswith("- `"))
+        self.assertEqual(int(first_omitted.group(1)) + first_kept, 601)
+
     def test_preflight_freshness_aborts_on_force_push_or_concurrent_deferral(self) -> None:
         sha1 = "abcdef1111111111111111111111111111111111"
         moved_head = _run_workflow_script({
@@ -919,6 +966,8 @@ class TestResolveReviewThreadsWorkflow(unittest.TestCase):
     def test_skips_draft_and_fork_prs_and_warns_on_api_failure(self) -> None:
         sha1 = "abcdef1111111111111111111111111111111111"
         base = {
+            "owner": "acme",
+            "repo": "CellEvoX",
             "commits": [sha1],
             "commitFiles": {sha1: [{"filename": "src/a.cpp"}]},
             "threads": [
@@ -931,7 +980,7 @@ class TestResolveReviewThreadsWorkflow(unittest.TestCase):
         }
         draft = _run_workflow_script({
             **base,
-            "pr": {"draft": True, "head": {"sha": sha1, "repo": {"full_name": "dxrgrabowski/CellEvoX"}}},
+            "pr": {"draft": True, "head": {"sha": sha1, "repo": {"full_name": "acme/CellEvoX"}}},
         })
         self.assertEqual(draft["resolvedThreadIds"], [])
 
