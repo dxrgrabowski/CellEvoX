@@ -408,3 +408,23 @@ comparison arm: it posts its own comment next to ours and is not a merge gate.
 It is pinned to the `v2.13.3` commit, runs single-shot (`agent-mode: "off"`) and
 must never submit `REQUEST_CHANGES` (`request-changes: "false"`). If Robin is
 retired, delete that file; nothing else depends on it. Rationale: ADR-0010.
+
+`.github/workflows/resolve-review-threads.yml` automates the `Fixed in <sha>`
+(and `Addressed in <sha>`) bookkeeping contract from `AGENTS.md` for
+bot-authored threads on non-draft, same-repository pull requests. It triggers
+on `pull_request` (`synchronize`, `ready_for_review`),
+`pull_request_review_comment` (`created`, `edited`), and `pull_request_review`
+(`submitted`), never checks out PR code, and requires `contents: write` plus
+`pull-requests: write` on its single job because GitHub gates GraphQL
+`resolveReviewThread` behind `contents: write`. It fails closed on PRs above
+GitHub's 250-commit API cap, merge commits, commits hitting the 3000-file REST
+cap when the flagged path is absent from the returned files (logged as truncated
+rather than as an untouched file), ambiguous SHAs, later `Deferred` /
+`Not applicable` markers, mid-run PR head or disposition changes, and threads
+reopened by hand after an earlier automated close for the same commit (tracked
+via the sticky audit comment). Run its local unit tests (requires Python 3 and
+Node, no network) with:
+
+```bash
+python3 -m unittest -v tools/test_resolve_review_threads.py
+```

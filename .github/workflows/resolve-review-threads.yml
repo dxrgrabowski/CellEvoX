@@ -1,90 +1,304 @@
 name: Resolve review threads
 
-# Bookkeeping for the review loop described in AGENTS.md: a thread may be closed
-# only when a reply cites a commit that is part of the pull request and changes
-# the file the thread is anchored to. This job finds such a citation, checks it
-# against the PR's commits and their diffs, and resolves the thread. It never
-# decides that a finding is fixed: anything it cannot verify stays open for the
-# author.
+# Bookkeeping for the review loop described in AGENTS.md: a bot-authored thread
+# may be closed automatically only when the latest disposition reply from a
+# trusted contributor is a `Fixed in <sha>` (or `Addressed in <sha>`) citation
+# whose non-merge commit is part of the pull request and changes the file the
+# thread is anchored to. Anything unverifiable — or walked back by a later
+# `Deferred` / `Not applicable` marker — stays open for manual handling.
 #
 # Not a gate. It does not check out or execute PR code, and it never turns a PR
-# red: an API hiccup leaves threads open, which is the safe state.
+# red: an API hiccup logs a warning and leaves threads open, which is the safe
+# state.
 on:
   pull_request:
     types: [synchronize, ready_for_review]
-  issue_comment:
-    types: [created]
+  pull_request_review_comment:
+    types: [created, edited]
+  pull_request_review:
+    types: [submitted]
 
-permissions:
-  contents: read
-  pull-requests: write
-
-concurrency:
-  group: resolve-review-threads-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: true
+permissions: {}
 
 jobs:
   resolve:
     name: Resolve threads with verified fixes
-    # PR conversations only. The audit comment this job writes is itself an
-    # issue comment, so the body check keeps it from re-triggering a run.
+    # GitHub gates the GraphQL resolveReviewThread mutation behind
+    # contents: write in addition to pull-requests: write. No PR code is
+    # checked out or executed, and drafts/forks are skipped.
+    permissions:
+      contents: write
+      pull-requests: write
+    # Job-level concurrency so runs skipped by `if:` (e.g. bot comments) do not
+    # join the group and evict a pending legitimate run. Queue instead of
+    # cancelling mid-run so resolved threads are not dropped from the audit log.
+    concurrency:
+      group: resolve-review-threads-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    # Skip drafts, forks, deleted head repos, bot comments, new root comments
+    # (in_reply_to_id == null), and non-collaborator comments before spinning
+    # up a runner. The script re-checks PR draft/repo state against live data.
     if: >-
-      github.event_name == 'pull_request' ||
-      (github.event.issue.pull_request != null &&
-       !contains(github.event.comment.body, '<!-- cellevox-resolve-review-threads -->'))
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (
+        github.event_name == 'pull_request' ||
+        (github.event_name == 'pull_request_review_comment' &&
+         github.event.comment.user.type != 'Bot' &&
+         github.event.comment.in_reply_to_id != null &&
+         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
+        (github.event_name == 'pull_request_review' &&
+         github.event.review.user.type != 'Bot' &&
+         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association))
+      )
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Resolve threads whose cited commit touches the flagged path
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         with:
           script: |
             const { owner, repo } = context.repo;
             const prNumber = Number(process.env.PR_NUMBER);
-            // `Fixed in <sha>`, `Fixed in commit <sha>`, `Addressed in <sha>`.
-            // Short SHAs are expected: a human writes seven characters.
-            const citedCommit = /(?:fixed|addressed) in (?:commit )?([0-9a-f]{7,40})/i;
+
+            // Disposition markers must open a non-quoted, non-code line (0-3
+            // leading spaces) so prose ("not fixed in abc1234"), indented code,
+            // fenced blocks, inline code spans, blockquotes, or HTML comments
+            // cannot close a thread. Optional backticks or Markdown link around
+            // the SHA are accepted. Manual markers match slightly more loosely
+            // (optional list/emphasis wrapper) because leaving a thread open is
+            // the safe direction.
+            const fixedMarker =
+              /^ {0,3}(?:fixed|addressed)\s+in\s+(?:commit\s+)?(?:`([0-9a-f]{7,40})`|\[`?([0-9a-f]{7,40})`?\]\([^)\s]+\)|([0-9a-f]{7,40}))(?=$|[\s.,;:!?)])/i;
+            const manualMarker =
+              /^ {0,3}(?:[-*+]\s+)?(?:\*{1,2}|__|`|_)*\s*(?:not\s+applicable(?:\s*:|\b)|deferred(?:\s+to\b|\s*:))/i;
+            const trustedAssociations = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+
+            const isBot = (author) =>
+              author?.__typename === 'Bot' || /\[bot\]$/i.test(author?.login || '');
+
+            const latestDispositionInBody = (body) => {
+              // Strip both closed and unclosed HTML comments so hidden text
+              // cannot act as a disposition marker.
+              const cleaned = String(body || '').replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+              const lines = cleaned.split(/\r?\n/);
+              const visibleLines = [];
+              let fenceChar = null;
+              let fenceLen = 0;
+              let inBlockquote = false;
+              let codeSpanTicks = 0;
+              for (const line of lines) {
+                if (fenceChar) {
+                  const closeRe = fenceChar === '`'
+                    ? new RegExp(`^ {0,3}\`{${fenceLen},}\\s*$`)
+                    : new RegExp(`^ {0,3}~{${fenceLen},}\\s*$`);
+                  if (closeRe.test(line)) {
+                    fenceChar = null;
+                    fenceLen = 0;
+                  }
+                  continue;
+                }
+                // CommonMark: backtick fence info strings cannot contain '`',
+                // so inline ```foo()``` is not a fence opener.
+                const backtickFence = /^ {0,3}(`{3,})[^`]*$/.exec(line);
+                const tildeFence = /^ {0,3}(~{3,})/.exec(line);
+                const fence = backtickFence || tildeFence;
+                if (fence) {
+                  fenceChar = fence[1][0];
+                  fenceLen = fence[1].length;
+                  inBlockquote = false;
+                  codeSpanTicks = 0;
+                  continue;
+                }
+                if (/^\s*$/.test(line)) {
+                  inBlockquote = false;
+                  codeSpanTicks = 0;
+                  continue;
+                }
+                if (/^ {0,3}>/.test(line)) {
+                  inBlockquote = true;
+                  codeSpanTicks = 0;
+                  continue;
+                }
+                // Skip lazy blockquote continuations and 4-space/tab indented
+                // code blocks.
+                if (inBlockquote || /^(?:\t| {4})/.test(line)) {
+                  continue;
+                }
+                const startedInCodeSpan = codeSpanTicks > 0;
+                // Track CommonMark backtick code spans across lines within a
+                // paragraph so a line inside a multiline `...` span is ignored.
+                for (const run of line.matchAll(/`+/g)) {
+                  const n = run[0].length;
+                  if (codeSpanTicks === 0) {
+                    codeSpanTicks = n;
+                  } else if (n === codeSpanTicks) {
+                    codeSpanTicks = 0;
+                  }
+                }
+                if (startedInCodeSpan) {
+                  continue;
+                }
+                visibleLines.push(line);
+              }
+              for (let i = visibleLines.length - 1; i >= 0; i -= 1) {
+                const line = visibleLines[i];
+                if (manualMarker.test(line)) {
+                  return { kind: 'manual' };
+                }
+                const match = fixedMarker.exec(line);
+                if (match) {
+                  const sha = (match[1] || match[2] || match[3]).toLowerCase();
+                  return { kind: 'fixed', sha };
+                }
+              }
+              return null;
+            };
+
+            const latestTrustedDisposition = (comments) => {
+              // Exclude comments[0] (the bot's initial finding) and any bot or
+              // non-collaborator replies. Scan replies in reverse and stop at
+              // the first disposition marker of any kind so a later
+              // `Deferred` or `Not applicable` overrides an earlier fix.
+              for (let i = comments.length - 1; i >= 1; i -= 1) {
+                const comment = comments[i];
+                if (isBot(comment.author)) {
+                  continue;
+                }
+                if (!trustedAssociations.has(comment.authorAssociation)) {
+                  continue;
+                }
+                const found = latestDispositionInBody(comment.body);
+                if (found) {
+                  return { disposition: found, author: comment.author?.login || null };
+                }
+              }
+              return { disposition: null, author: null };
+            };
 
             try {
               const { data: pr } = await github.rest.pulls.get({
                 owner, repo, pull_number: prNumber,
               });
-              // Drafts are still moving and fork PRs get a read-only token, so
-              // neither can be resolved from here. Both stay untouched.
+              // Only non-draft, same-repository PRs are eligible; drafts are
+              // still moving, and fork PRs (including PRs whose fork was
+              // deleted) are left untouched by design.
               if (pr.draft) {
                 core.info('Draft PR: nothing to resolve.');
                 return;
               }
               if (pr.head.repo?.full_name !== `${owner}/${repo}`) {
-                core.info('Fork PR: this token cannot resolve threads.');
+                core.info('Fork PR: leaving review threads untouched.');
                 return;
               }
 
-              // Commits reachable from the head but not the base: exactly the
-              // set a citation may point at. A SHA from before a force-push is
-              // absent here, so its thread stays open.
-              const commits = await github.paginate(github.rest.pulls.listCommits, {
-                owner, repo, pull_number: prNumber, per_page: 100,
-              });
-              const commitShas = commits.map((c) => c.sha);
-              core.info(`PR head ${pr.head.sha} carries ${commitShas.length} commits.`);
+              // GitHub caps pullRequest.commits at 250 commits in both REST
+              // and GraphQL, but GraphQL exposes totalCount. Paginate all
+              // returned pages and fail closed if totalCount exceeds the
+              // returned count so uniqueness is never judged on a partial list.
+              const commitShas = [];
+              let commitsTotalCount = 0;
+              let commitsCursor = null;
+              do {
+                const { repository } = await github.graphql(`
+                  query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+                    repository(owner: $owner, name: $repo) {
+                      pullRequest(number: $number) {
+                        commits(first: 100, after: $cursor) {
+                          totalCount
+                          pageInfo { hasNextPage endCursor }
+                          nodes { commit { oid } }
+                        }
+                      }
+                    }
+                  }`, { owner, repo, number: prNumber, cursor: commitsCursor });
+                const conn = repository.pullRequest.commits;
+                commitsTotalCount = conn.totalCount;
+                for (const node of conn.nodes) {
+                  if (node?.commit?.oid) {
+                    commitShas.push(node.commit.oid);
+                  }
+                }
+                commitsCursor = conn.pageInfo.hasNextPage
+                  ? conn.pageInfo.endCursor
+                  : null;
+              } while (commitsCursor);
+              core.info(`PR head ${pr.head.sha} carries ${commitShas.length}/${commitsTotalCount} commits.`);
+              if (commitShas.length < commitsTotalCount) {
+                core.warning(
+                  `PR #${prNumber} has ${commitsTotalCount} commits but GitHub returned only ` +
+                  `${commitShas.length} (250-commit API cap); leaving threads open.`);
+                return;
+              }
 
-              // File lists are fetched at most once per commit. A commit that
-              // changes more than 300 files comes back truncated, so a thread
-              // on one of the later files stays open; that is the safe side.
+              // Read any existing sticky audit comment upfront so a thread
+              // already closed by this workflow for a given SHA and later
+              // manually reopened is not closed again for the same SHA, even
+              // after older visible bullets are trimmed at the size limit.
+              const marker = '<!-- cellevox-resolve-review-threads -->';
+              const heading = '### Review thread resolution';
+              const opening = `${marker}\n${heading}`;
+              const prComments = await github.paginate(github.rest.issues.listComments, {
+                owner, repo, issue_number: prNumber, per_page: 100,
+              });
+              const previous = prComments.find(
+                (c) => c.user?.type === 'Bot' && c.body?.startsWith(opening));
+              const alreadyResolved = new Set();
+              const priorOmittedKeys = [];
+              if (previous?.body) {
+                for (const match of previous.body.matchAll(/<!-- resolved:([^:\s]+):([0-9a-f]{40}) -->/g)) {
+                  alreadyResolved.add(`${match[1]}:${match[2].toLowerCase()}`);
+                }
+                for (const match of previous.body.matchAll(/<!-- resolved-omitted:([^>]+) -->/g)) {
+                  for (const item of match[1].trim().split(',')) {
+                    const pair = /^([^:\s,]+):([0-9a-f]{40})$/i.exec(item.trim());
+                    if (pair) {
+                      const key = `${pair[1]}:${pair[2].toLowerCase()}`;
+                      alreadyResolved.add(key);
+                      priorOmittedKeys.push(key);
+                    }
+                  }
+                }
+              }
+
+              // File lists are fetched at most once per commit and paginated up
+              // to GitHub's 3000-file REST cap. Merge commits (parents.length > 1)
+              // are rejected because their diff against parent 1 includes
+              // unrelated files brought in from the merged branch.
               const filesBySha = new Map();
               const filesFor = async (sha) => {
                 if (!filesBySha.has(sha)) {
-                  const { data } = await github.rest.repos.getCommit({
-                    owner, repo, ref: sha,
-                  });
-                  // A rename shows up as previous_filename; both names count,
-                  // because a thread can be anchored to either.
-                  const files = (data.files || []).flatMap(
-                    (f) => [f.filename, f.previous_filename].filter(Boolean));
-                  filesBySha.set(sha, new Set(files));
+                  const files = new Set();
+                  let page = 1;
+                  let totalReturned = 0;
+                  let truncated = false;
+                  let isMerge = false;
+                  while (true) {
+                    const { data } = await github.rest.repos.getCommit({
+                      owner, repo, ref: sha, per_page: 100, page,
+                    });
+                    if (page === 1 && (data.parents || []).length > 1) {
+                      isMerge = true;
+                      break;
+                    }
+                    const pageFiles = data.files || [];
+                    for (const f of pageFiles) {
+                      if (f.filename) files.add(f.filename);
+                      if (f.previous_filename) files.add(f.previous_filename);
+                    }
+                    totalReturned += pageFiles.length;
+                    if (pageFiles.length < 100) {
+                      break;
+                    }
+                    if (totalReturned >= 3000) {
+                      truncated = true;
+                      break;
+                    }
+                    page += 1;
+                  }
+                  filesBySha.set(sha, { files, truncated, isMerge });
                 }
                 return filesBySha.get(sha);
               };
@@ -103,7 +317,8 @@ jobs:
                             isResolved
                             path
                             comments(first: 100) {
-                              nodes { body author { login __typename } }
+                              pageInfo { hasNextPage endCursor }
+                              nodes { body authorAssociation author { login __typename } }
                             }
                           }
                         }
@@ -117,106 +332,261 @@ jobs:
                   : null;
               } while (cursor);
 
-              // Only bot threads are closed automatically. A human reviewer
-              // decides for themselves whether their finding is answered.
-              const isBot = (author) =>
-                author?.__typename === 'Bot' || /\[bot\]$/i.test(author?.login || '');
+              const paginateComments = async (threadId, initialConnection) => {
+                const nodes = [...(initialConnection?.nodes || [])];
+                let pageInfo = initialConnection?.pageInfo;
+                while (pageInfo?.hasNextPage) {
+                  const { node } = await github.graphql(`
+                    query($id: ID!, $cursor: String) {
+                      node(id: $id) {
+                        ... on PullRequestReviewThread {
+                          comments(first: 100, after: $cursor) {
+                            pageInfo { hasNextPage endCursor }
+                            nodes { body authorAssociation author { login __typename } }
+                          }
+                        }
+                      }
+                    }`, { id: threadId, cursor: pageInfo.endCursor });
+                  const conn = node?.comments;
+                  if (!conn) {
+                    return { comments: nodes, truncated: true };
+                  }
+                  nodes.push(...(conn.nodes || []));
+                  pageInfo = conn.pageInfo;
+                }
+                return { comments: nodes, truncated: false };
+              };
 
               const resolved = [];
+              let threadErrors = 0;
+              let headMoved = false;
               for (const thread of threads) {
-                if (thread.isResolved) {
-                  continue;
-                }
-                const comments = thread.comments.nodes;
-                if (!isBot(comments[0]?.author)) {
-                  continue;
-                }
-                if (!thread.path) {
-                  core.info(`skip ${thread.id}: thread has no path`);
-                  continue;
-                }
-                // The latest citation wins: a reply that was walked back with a
-                // later "Deferred to #N" leaves the thread open.
-                let citation = null;
-                let author = null;
-                for (const comment of [...comments].reverse()) {
-                  const match = citedCommit.exec(comment.body || '');
-                  if (match) {
-                    citation = match[1].toLowerCase();
-                    author = comment.author?.login;
-                    break;
-                  }
-                }
-                if (!citation) {
-                  core.info(`skip ${thread.path}: no "Fixed in <sha>" marker`);
-                  continue;
-                }
-                // Fail closed on an ambiguous prefix: without a unique commit
-                // there is nothing to verify against.
-                const matches = commitShas.filter(
-                  (sha) => sha.toLowerCase().startsWith(citation));
-                if (matches.length !== 1) {
-                  core.info(`skip ${thread.path}: commit ${citation} is not ` +
-                    `uniquely part of this PR (${matches.length} matches)`);
-                  continue;
-                }
-                const sha = matches[0];
-                const touched = await filesFor(sha);
-                if (!touched.has(thread.path)) {
-                  core.info(`skip ${thread.path}: commit ${citation} does not ` +
-                    'change that file');
-                  continue;
+                if (headMoved) {
+                  break;
                 }
                 try {
+                  if (thread.isResolved) {
+                    continue;
+                  }
+                  const initialComments = thread.comments?.nodes || [];
+                  // Only bot-authored threads are closed automatically. A human
+                  // reviewer decides for themselves whether their finding is answered.
+                  if (!isBot(initialComments[0]?.author)) {
+                    continue;
+                  }
+                  if (!thread.path) {
+                    core.info(`skip ${thread.id}: thread has no path`);
+                    continue;
+                  }
+                  const { comments, truncated: commentsTruncated } =
+                    await paginateComments(thread.id, thread.comments);
+                  if (commentsTruncated) {
+                    core.warning(`skip ${thread.path}: comment pagination ended unexpectedly; leaving open`);
+                    continue;
+                  }
+                  const { disposition, author } = latestTrustedDisposition(comments);
+                  if (!disposition) {
+                    core.info(`skip ${thread.path}: no disposition marker in trusted replies`);
+                    continue;
+                  }
+                  if (disposition.kind !== 'fixed') {
+                    core.info(`skip ${thread.path}: latest disposition is manual (${disposition.kind})`);
+                    continue;
+                  }
+                  const citation = disposition.sha;
+                  // Fail closed on an ambiguous prefix: without a unique commit
+                  // there is nothing to verify against.
+                  const matches = commitShas.filter(
+                    (sha) => sha.toLowerCase().startsWith(citation));
+                  if (matches.length !== 1) {
+                    core.info(`skip ${thread.path}: commit ${citation} is not ` +
+                      `uniquely part of this PR (${matches.length} matches)`);
+                    continue;
+                  }
+                  const sha = matches[0].toLowerCase();
+                  if (alreadyResolved.has(`${thread.id}:${sha}`)) {
+                    core.info(`skip ${thread.path}: already resolved for ` +
+                      `${sha.slice(0, 7)} and later reopened; leaving open`);
+                    continue;
+                  }
+                  const touched = await filesFor(sha);
+                  if (touched.isMerge) {
+                    core.info(`skip ${thread.path}: commit ${citation} is a merge ` +
+                      'commit; leaving open for manual review');
+                    continue;
+                  }
+                  if (!touched.files.has(thread.path)) {
+                    if (touched.truncated) {
+                      core.warning(`skip ${thread.path}: commit ${citation} file list ` +
+                        'may be truncated at GitHub\'s 3000-file cap; leaving open');
+                    } else {
+                      core.info(`skip ${thread.path}: commit ${citation} does not ` +
+                        'change that file');
+                    }
+                    continue;
+                  }
+
+                  // Pre-flight freshness check immediately before mutating: if
+                  // the PR head moved (e.g. force-push), converted to draft, or
+                  // a newer reply walked back the citation while we looked up
+                  // files, do not resolve on stale evidence.
+                  const fresh = await github.graphql(`
+                    query($owner: String!, $repo: String!, $number: Int!, $id: ID!) {
+                      repository(owner: $owner, name: $repo) {
+                        pullRequest(number: $number) {
+                          isDraft
+                          headRefOid
+                        }
+                      }
+                      node(id: $id) {
+                        ... on PullRequestReviewThread {
+                          isResolved
+                          comments(first: 100) {
+                            pageInfo { hasNextPage endCursor }
+                            nodes { body authorAssociation author { login __typename } }
+                          }
+                        }
+                      }
+                    }`, { owner, repo, number: prNumber, id: thread.id });
+                  const livePr = fresh.repository?.pullRequest;
+                  if (!livePr || livePr.isDraft || livePr.headRefOid !== pr.head.sha) {
+                    core.info(
+                      `stop: PR state changed mid-run (draft=${livePr?.isDraft}, ` +
+                      `head=${livePr?.headRefOid} vs ${pr.head.sha}); leaving remaining threads open.`);
+                    headMoved = true;
+                    break;
+                  }
+                  const liveThread = fresh.node;
+                  if (!liveThread || liveThread.isResolved) {
+                    continue;
+                  }
+                  const liveCommentsRes = await paginateComments(thread.id, liveThread.comments);
+                  if (liveCommentsRes.truncated) {
+                    core.warning(`skip ${thread.path}: live comment pagination ended unexpectedly; leaving open`);
+                    continue;
+                  }
+                  const liveCheck = latestTrustedDisposition(liveCommentsRes.comments);
+                  if (liveCheck.disposition?.kind !== 'fixed' ||
+                      !sha.startsWith(liveCheck.disposition.sha)) {
+                    core.info(`skip ${thread.path}: latest disposition changed mid-run; leaving open`);
+                    continue;
+                  }
+
                   await github.graphql(`
                     mutation($id: ID!) {
                       resolveReviewThread(input: { threadId: $id }) {
                         thread { isResolved }
                       }
                     }`, { id: thread.id });
-                  resolved.push({ path: thread.path, sha, author });
+                  resolved.push({ threadId: thread.id, path: thread.path, sha, author: liveCheck.author || author });
                 } catch (err) {
-                  core.info(`skip ${thread.path}: resolve failed (${err.message})`);
+                  threadErrors += 1;
+                  core.warning(`skip ${thread.path || thread.id}: ${err.message}`);
                 }
               }
 
               if (resolved.length === 0) {
-                core.info('No thread had a verifiable citation.');
+                if (threadErrors > 0) {
+                  core.warning(
+                    `No threads were resolved (${threadErrors} thread error` +
+                    `${threadErrors === 1 ? '' : 's'}; see warnings above).`);
+                } else if (!headMoved) {
+                  core.info('No thread had a verifiable citation.');
+                }
                 return;
               }
 
-              // Sticky audit trail: one comment per PR, rewritten by each run
-              // that actually closes something. Same marker discipline as
-              // ai-review.yml so a quoted marker is not mistaken for ours.
-              const marker = '<!-- cellevox-resolve-review-threads -->';
-              const heading = '### Review thread resolution';
-              const entries = resolved.slice(0, 100).map((entry) =>
+              // Cumulative sticky audit log: one bot comment per PR, preserving
+              // prior resolution entries across runs instead of erasing history.
+              // Each bullet carries `<!-- resolved:<threadId>:<sha> -->`; when
+              // older visible bullets are trimmed at the comment size cap,
+              // their keys are preserved in `<!-- resolved-omitted:... -->` so
+              // manually reopened threads are still not re-closed for the same
+              // commit.
+              const runTimestamp = new Date().toISOString();
+              const newEntries = resolved.map((entry) =>
                 `- \`${entry.path}\` — ${entry.author ? `${entry.author} ` : ''}` +
-                `cited \`${entry.sha.slice(0, 7)}\`, which changes this file.`);
-              if (resolved.length > entries.length) {
-                entries.push(`- … and ${resolved.length - entries.length} more.`);
+                `cited \`${entry.sha.slice(0, 7)}\`, which changes this file ` +
+                `(${runTimestamp}). <!-- resolved:${entry.threadId}:${entry.sha} -->`);
+
+              const priorLines = previous ? previous.body.split(/\r?\n/) : [];
+              const priorEntries = priorLines.filter((line) => line.startsWith('- `'));
+              const priorOmittedMatch = priorLines
+                .map((line) => /^- … (\d+) earlier entr/.exec(line))
+                .find(Boolean);
+              const priorOmitted = priorOmittedMatch ? Number(priorOmittedMatch[1]) : 0;
+              const allEntries = [...priorEntries, ...newEntries];
+
+              // Stay well under GitHub's 65536-character comment limit: reserve
+              // up to 45000 chars for visible bullets and up to 13000 chars for
+              // the compact omitted-keys index.
+              const maxEntriesChars = 45000;
+              const kept = [];
+              const trimmed = [];
+              let chars = 0;
+              for (let i = allEntries.length - 1; i >= 0; i -= 1) {
+                const line = allEntries[i];
+                if (chars + line.length + 1 > maxEntriesChars) {
+                  trimmed.push(...allEntries.slice(0, i + 1));
+                  break;
+                }
+                kept.push(line);
+                chars += line.length + 1;
               }
-              const body = [
+              kept.reverse();
+
+              const omittedKeys = [...priorOmittedKeys];
+              for (const line of trimmed) {
+                const m = /<!-- resolved:([^:\s]+):([0-9a-f]{40}) -->/.exec(line);
+                if (m) {
+                  omittedKeys.push(`${m[1]}:${m[2].toLowerCase()}`);
+                }
+              }
+              // Deduplicate while keeping newest entries if the omitted index
+              // itself ever approaches its character budget.
+              const uniqueOmitted = [];
+              const seenOmitted = new Set();
+              let omittedChars = 0;
+              const maxOmittedChars = 13000;
+              for (let i = omittedKeys.length - 1; i >= 0; i -= 1) {
+                const key = omittedKeys[i];
+                if (seenOmitted.has(key)) {
+                  continue;
+                }
+                if (omittedChars + key.length + 1 > maxOmittedChars) {
+                  break;
+                }
+                seenOmitted.add(key);
+                uniqueOmitted.push(key);
+                omittedChars += key.length + 1;
+              }
+              uniqueOmitted.reverse();
+
+              const omitted = priorOmitted + trimmed.length;
+              if (omitted > 0) {
+                kept.unshift(`- … ${omitted} earlier entr${omitted === 1 ? 'y' : 'ies'} omitted at the comment size limit.`);
+              }
+
+              const totalCount = priorOmitted + allEntries.length;
+              const bodyLines = [
                 marker,
                 heading,
                 '',
-                `Resolved ${resolved.length} review thread` +
-                  `${resolved.length === 1 ? '' : 's'} whose reply cited a commit ` +
+                `Resolved ${totalCount} bot review thread${totalCount === 1 ? '' : 's'} ` +
+                  'across this PR whose latest trusted reply cited a non-merge commit ' +
                   'that is part of this PR and changes the flagged file.',
                 '',
-                ...entries,
+                ...kept,
                 '',
-                '_Bookkeeping only: this run does not judge whether the fix is ' +
-                'correct. Threads without a verifiable citation stay open for ' +
-                `the author. Run ${new Date().toISOString()}._`,
-              ].join('\n');
+                '_Bookkeeping only: this workflow does not judge whether a fix is ' +
+                'correct. Threads without a verifiable `Fixed in <sha>` citation ' +
+                `stay open for manual handling. Last resolution run: ${runTimestamp}._`,
+              ];
+              if (uniqueOmitted.length > 0) {
+                bodyLines.push(`<!-- resolved-omitted:${uniqueOmitted.join(',')} -->`);
+              }
+              const body = bodyLines.join('\n');
 
-              const comments = await github.paginate(github.rest.issues.listComments, {
-                owner, repo, issue_number: prNumber, per_page: 100,
-              });
-              const opening = `${marker}\n${heading}`;
-              const previous = comments.find(
-                (c) => c.user?.type === 'Bot' && c.body?.startsWith(opening));
               if (previous) {
                 await github.rest.issues.updateComment({
                   owner, repo, comment_id: previous.id, body,
@@ -228,6 +598,6 @@ jobs:
               }
             } catch (err) {
               // Bookkeeping must not turn a PR red; an unverified thread is
-              // already the safe outcome. The log keeps the failure visible.
+              // already the safe outcome. The warning keeps the failure visible.
               core.warning(`resolve-review-threads: ${err.message}`);
             }
