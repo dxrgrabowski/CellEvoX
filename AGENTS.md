@@ -212,6 +212,24 @@ constants, stale Qt/Boost references in CI — belong in issues.
   criterion with no evidence is an unverified claim, not a pass. Opening a draft
   is how a change reaches CI, so the requirement binds when the task is done and
   the PR is ready for review.
+- **Close the review loop with evidence, not with a newer commit.** Answer every
+  finding in its thread using a marker at the start of a line: `Fixed in <sha>`
+  (or `Addressed in <sha>`) names the commit that changes the flagged lines,
+  `Not applicable: <reason>` dismisses a false positive, and
+  `Deferred to #<issue>` hands it off. A `Fixed in <sha>` closure requires the
+  cited non-merge commit to be reachable from the PR head and to touch the
+  thread's path; a fix that lives in another file or in a merge commit says so
+  explicitly and leaves the thread for the owner. `Not applicable` and
+  `Deferred` closures have no fix commit and are closed manually with an
+  explicit explanation in the thread. Never resolve a thread because a later
+  commit merely exists, and never resolve one without a marker. Automation in
+  `.github/workflows/resolve-review-threads.yml` performs `Fixed in <sha>`
+  closes for bot-authored threads on non-draft, same-repository PRs, honoring
+  the latest disposition marker from a trusted contributor (so a later
+  `Deferred` or `Not applicable` leaves the thread open, and a thread reopened
+  by hand is not re-closed for the same commit). Automation is bookkeeping, not
+  verification: human-authored threads and manual dispositions are always
+  resolved by hand with the reason stated in the thread.
 - **A regression is fixed, not absorbed.** Benchmark thresholds are engineering
   defaults, not invariants: correcting one needs paired base/head measurements on
   the same host, recorded in the PR
@@ -237,3 +255,6 @@ Review the change, not the author's summary of it.
   criterion; a missing check must be acknowledged, not implied. An author's risk
   estimate is not a review setting: assess risk independently, and raise the
   evidence bar rather than lower the scope for a higher-risk change.
+- **Close what you raised.** When a reply cites a commit, verify that the commit
+  is part of the PR and touches the flagged path before resolving the thread; if
+  it does not, name what is still missing instead of closing it.
