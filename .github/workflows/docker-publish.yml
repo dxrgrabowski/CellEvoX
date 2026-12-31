@@ -69,18 +69,64 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
 
-      # Build and push Docker image with Buildx (don't push on PR)
-      # https://github.com/docker/build-push-action
-      - name: Build and push Docker image
+      - name: Build and load Docker image
+        uses: docker/build-push-action@0565240e2d4ab88bba5387d719585280857ece09 # v5.0.0
+        with:
+          context: .
+          load: true
+          push: false
+          tags: cellevox:smoke
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke-test Docker image
+        shell: bash
+        run: |
+          docker run --rm cellevox:smoke CellEvoX --help
+          docker run --rm cellevox:smoke .venv/bin/python -c 'import pyfish'
+
+          work_dir=$(mktemp -d)
+          trap 'rm -rf "$work_dir"' EXIT
+          cat >"$work_dir/config.json" <<'JSON'
+          {
+            "simulation_mode": "stochastic",
+            "seed": 42,
+            "tau_step": 0.005,
+            "initial_population": 32,
+            "env_capacity": 32,
+            "steps": 400,
+            "statistics_resolution": 1,
+            "population_statistics_res": 1,
+            "output_path": "./output",
+            "mutations": []
+          }
+          JSON
+
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$work_dir,target=/work" --workdir /work \
+            cellevox:smoke CellEvoX --config config.json --postprocess exports
+
+          run_dirs=("$work_dir"/output/*)
+          for file in run_metadata.json statistics/generational_statistics.csv; do
+            if [[ ! -s "${run_dirs[0]}/$file" ]]; then
+              echo "Missing or empty smoke-test output: $file" >&2
+              exit 1
+            fi
+            echo "Verified $file"
+          done
+
+      # Use the same builder, context, and cache after the smoke test passes.
+      - name: Publish Docker image
+        if: github.event_name != 'pull_request'
         id: build-and-push
         uses: docker/build-push-action@0565240e2d4ab88bba5387d719585280857ece09 # v5.0.0
         with:
           context: .
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       # Sign the resulting Docker image digest except on PRs.
       # This will only write to the public Rekor transparency log when the Docker

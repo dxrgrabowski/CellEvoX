@@ -42,6 +42,28 @@ cmake -B build -S CellEvoX -DCMAKE_BUILD_TYPE=Release \
   -DPython3_EXECUTABLE="$PWD/.venv/bin/python"
 ```
 
+## Run with Docker
+
+The image includes a Release binary built with
+`-DCELLEVOX_NATIVE_OPTIMIZATIONS=OFF` and the Python visualization dependencies.
+From the repository root, copy the example config into a directory you can
+write to, then mount that directory and run the simulator with your host UID
+and GID so you own the output files.
+
+```bash
+mkdir -p output-docker
+cp quick_config.json output-docker/
+docker run --rm --user "$(id -u):$(id -g)" \
+  --mount "type=bind,source=$PWD/output-docker,target=/work" --workdir /work \
+  ghcr.io/dxrgrabowski/cellevox:main \
+  CellEvoX --config quick_config.json --postprocess exports
+```
+
+`quick_config.json` sets `output_path` to `./output`, so the run directory lands
+under `output-docker/output/` on the host. For your own configs, keep
+`output_path` relative to `/work` or use an absolute path inside `/work` to
+preserve the results after the container exits.
+
 ## Runtime environment
 
 Post-processing needs Python `matplotlib`/`numpy`/`pandas`/`networkx` and
