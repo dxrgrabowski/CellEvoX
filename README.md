@@ -30,6 +30,9 @@ Both are written under `visualizations/` inside the run directory.
 
 ## Quick start
 
+Use the [reference example](examples/reference_run/) to verify your installation
+against checked-in outputs.
+
 ```bash
 cmake -B build -S CellEvoX -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target CellEvoX CellEvoXTests -j

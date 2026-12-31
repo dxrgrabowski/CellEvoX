@@ -1,0 +1,16 @@
+{
+  "simulation_mode": "stochastic",
+  "seed": 42,
+  "tau_step": 0.005,
+  "initial_population": 50,
+  "env_capacity": 50,
+  "steps": 400,
+  "statistics_resolution": 1,
+  "population_statistics_res": 2,
+  "output_path": "./output",
+  "full_mutation_payload": true,
+  "mutations": [
+    {"id": 1, "is_driver": true, "probability": 0.125, "effect_mode": "constant", "effect": 0.125},
+    {"id": 2, "is_driver": false, "probability": 0.25, "effect_mode": "constant", "effect": 0}
+  ]
+}
