@@ -320,17 +320,17 @@ void SimulationEngine::takeStatSnapshot() {
   double fitness_variance = M2_fitness - mean_fitness * mean_fitness;
   double mutations_variance = M2_mutations - mean_mutations * mean_mutations;
 
-  double fitness_skewness =
+  double fitness_third_central_moment =
       M3_fitness - 3.0 * mean_fitness * M2_fitness + 2.0 * std::pow(mean_fitness, 3);
-  double fitness_kurtosis = M4_fitness - 4.0 * mean_fitness * M3_fitness +
-                            6.0 * mean_fitness * mean_fitness * M2_fitness -
-                            3.0 * std::pow(mean_fitness, 4);
+  double fitness_fourth_central_moment =
+      M4_fitness - 4.0 * mean_fitness * M3_fitness +
+      6.0 * mean_fitness * mean_fitness * M2_fitness - 3.0 * std::pow(mean_fitness, 4);
 
-  double mutations_skewness =
+  double mutations_third_central_moment =
       M3_mutations - 3.0 * mean_mutations * M2_mutations + 2.0 * std::pow(mean_mutations, 3);
-  double mutations_kurtosis = M4_mutations - 4.0 * mean_mutations * M3_mutations +
-                              6.0 * mean_mutations * mean_mutations * M2_mutations -
-                              3.0 * std::pow(mean_mutations, 4);
+  double mutations_fourth_central_moment =
+      M4_mutations - 4.0 * mean_mutations * M3_mutations +
+      6.0 * mean_mutations * mean_mutations * M2_mutations - 3.0 * std::pow(mean_mutations, 4);
 
   generational_stat_report.push_back({
       tau,
@@ -339,10 +339,10 @@ void SimulationEngine::takeStatSnapshot() {
       mean_mutations,
       mutations_variance,
       living_cells_count,
-      fitness_skewness,
-      fitness_kurtosis,
-      mutations_skewness,
-      mutations_kurtosis,
+      fitness_third_central_moment,
+      fitness_fourth_central_moment,
+      mutations_third_central_moment,
+      mutations_fourth_central_moment,
   });
 }
 

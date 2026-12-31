@@ -153,9 +153,10 @@ TEST_CASE("Reference run reproduces the checked-in exports", "[RunDataEngine][Re
     CHECK(actual_metadata == expected_metadata);
 
     checkReferenceCsv(output_path, expected_path, "statistics/generational_statistics.csv",
-                      {"Generation", "MeanFitness", "FitnessVariance", "FitnessSkewness",
-                       "FitnessKurtosis", "MeanMutations", "MutationsVariance",
-                       "MutationsSkewness", "MutationsKurtosis"});
+                      {"Generation", "MeanFitness", "FitnessVariance",
+                       "FitnessThirdCentralMoment", "FitnessFourthCentralMoment",
+                       "MeanMutations", "MutationsVariance",
+                       "MutationsThirdCentralMoment", "MutationsFourthCentralMoment"});
     checkReferenceCsv(output_path, expected_path, "phylogeny/phylogenetic_tree.csv",
                       {"DeathTime"}, true);
     // The fixture uses exactly representable constant effects, so Mutations compares as text.
@@ -212,8 +213,10 @@ TEST_CASE("RunDataEngine exports generational stats and phylogeny CSV files", "[
     const auto stat_lines = readLines(output_path / "statistics" / "generational_statistics.csv");
     REQUIRE(stat_lines.size() == 3);
     REQUIRE(stat_lines[0] ==
-            "Generation,TotalLivingCells,MeanFitness,FitnessVariance,FitnessSkewness,"
-            "FitnessKurtosis,MeanMutations,MutationsVariance,MutationsSkewness,MutationsKurtosis");
+            "Generation,TotalLivingCells,MeanFitness,FitnessVariance,"
+            "FitnessThirdCentralMoment,FitnessFourthCentralMoment,"
+            "MeanMutations,MutationsVariance,"
+            "MutationsThirdCentralMoment,MutationsFourthCentralMoment");
     REQUIRE(stat_lines[1] == "0.5,10,1.1,0.2,0.01,0.02,2,0.5,0.03,0.04");
     REQUIRE(stat_lines[2] == "1,11,1.2,0.3,0.11,0.12,3,0.6,0.13,0.14");
 
@@ -277,8 +280,10 @@ TEST_CASE("RunDataEngine reconstructs general_plots from CSV when no live run is
     {
         std::ofstream file(base_output_path / "statistics" / "generational_statistics.csv");
         REQUIRE(file.is_open());
-        file << "Generation,TotalLivingCells,MeanFitness,FitnessVariance,FitnessSkewness,"
-                "FitnessKurtosis,MeanMutations,MutationsVariance,MutationsSkewness,MutationsKurtosis\n";
+        file << "Generation,TotalLivingCells,MeanFitness,FitnessVariance,"
+                "FitnessThirdCentralMoment,FitnessFourthCentralMoment,"
+                "MeanMutations,MutationsVariance,"
+                "MutationsThirdCentralMoment,MutationsFourthCentralMoment\n";
         file << "0.5,10,1.1,0.2,0.01,0.02,2,0.5,0.03,0.04\n";
         file << "1,11,1.2,0.3,0.11,0.12,3,0.6,0.13,0.14\n";
     }
@@ -295,12 +300,12 @@ TEST_CASE("RunDataEngine reconstructs general_plots from CSV when no live run is
              "living_cells_over_generations.png",
              "mean_fitness_over_generations.png",
              "fitness_variance_over_generations.png",
-             "fitness_skewness_over_generations.png",
-             "fitness_kurtosis_over_generations.png",
+             "fitness_third_central_moment_over_generations.png",
+             "fitness_fourth_central_moment_over_generations.png",
              "mean_mutations_over_generations.png",
              "mutations_variance_over_generations.png",
-             "mutations_skewness_over_generations.png",
-             "mutations_kurtosis_over_generations.png",
+             "mutations_third_central_moment_over_generations.png",
+             "mutations_fourth_central_moment_over_generations.png",
          }) {
         INFO("Expected general_plots/" << filename << " to be created and non-empty");
         REQUIRE(fileNonEmpty(plots_dir / filename));
