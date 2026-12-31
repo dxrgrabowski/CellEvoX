@@ -41,10 +41,23 @@ cmake --build build --target CellEvoX CellEvoXTests -j
 ./build/bin/CellEvoX --analyze output/<run_dir>
 ```
 
-Docker image: `ghcr.io/dxrgrabowski/cellevox:main` (builds for the target host;
-see [ADR-0007](docs/adr/0007-build-portability.md) for portability flags). Build
-prerequisites, runtime dependencies and environment settings are in
-[docs/runbook.md](docs/runbook.md#build).
+### Quick start with Docker
+
+The published image includes a Release build with
+`-DCELLEVOX_NATIVE_OPTIMIZATIONS=OFF` and the Python visualization dependencies.
+Run the example from the repository root.
+
+```bash
+mkdir -p output-docker
+cp quick_config.json output-docker/
+docker run --rm --user "$(id -u):$(id -g)" \
+  --mount "type=bind,source=$PWD/output-docker,target=/work" --workdir /work \
+  ghcr.io/dxrgrabowski/cellevox:main \
+  CellEvoX --config quick_config.json --postprocess exports
+```
+
+Find the results under `output-docker/output/`. See the
+[runbook](docs/runbook.md#run-with-docker) for Docker and native build instructions.
 
 ## Credits
 

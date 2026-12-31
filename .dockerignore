@@ -2,10 +2,15 @@
 .vs
 .vscode
 .venv
+CellEvoX/.venv
 .pipx
 .cellevox_launch_configs
 build
 build-*
+build_*
+CellEvoX/build
+CellEvoX/build-*
+CellEvoX/build_*
 out
 output*
 compare*

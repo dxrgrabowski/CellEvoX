@@ -1,7 +1,8 @@
 FROM ubuntu:24.04
 
 ARG USER=defaultuser
-RUN useradd -m ${USER}
+# Allow callers to use their host UID when writing to a bind mount.
+RUN useradd -m "${USER}" && chmod a+x "/home/${USER}"
 # Environment variables
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -46,13 +47,21 @@ ENV PIPX_HOME=/home/${USER}/.pipx \
     MPLCONFIGDIR=/tmp/matplotlib \
     PATH=/home/${USER}/.pipx/bin:${PATH}
 
-COPY . /home/${USER}/CellEvoX
-
-# Set permissions for the user
-RUN chown -R ${USER}:${USER} /home/${USER}/CellEvoX
+COPY --chown=${USER}:${USER} . /home/${USER}/CellEvoX
 
 # Switch to default user
 USER ${USER}
 
 # Set the working directory to the repository
 WORKDIR /home/${USER}/CellEvoX
+
+RUN python3 -m venv --system-site-packages .venv && \
+    .venv/bin/python -m pip install --no-cache-dir -r CellEvoX/scripts/requirements-visualization.txt
+
+# Configure fetches Catch2. Build only the simulator target.
+RUN cmake -B build -S CellEvoX -DCMAKE_BUILD_TYPE=Release \
+        -DCELLEVOX_NATIVE_OPTIMIZATIONS=OFF \
+        -DPython3_EXECUTABLE="$PWD/.venv/bin/python" && \
+    cmake --build build --target CellEvoX --parallel 2
+
+ENV PATH="/home/${USER}/CellEvoX/build/bin:${PATH}"
