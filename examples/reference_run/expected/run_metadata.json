@@ -1,0 +1,9 @@
+{
+  "configured_horizon": 2.0,
+  "population_cutoff": 0,
+  "schema_version": 1,
+  "terminal_population": 47,
+  "terminal_time": 1.9999999999999793,
+  "termination_reason": "planned_horizon",
+  "termination_verified": true
+}

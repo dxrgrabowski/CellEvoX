@@ -80,7 +80,10 @@ result.
 
 ## First experiment
 
-`quick_config.json` is the short reference run: 10,000 steps at `tau_step 0.005`
+To verify your installation, run the [two-generation reference example](../examples/reference_run/)
+and compare its exports with the checked-in outputs.
+
+`quick_config.json` runs 10,000 steps at `tau_step 0.005`
 (50 generations), with one statistics row and one population snapshot per
 generation.
 

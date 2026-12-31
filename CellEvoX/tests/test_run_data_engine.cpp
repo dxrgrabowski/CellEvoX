@@ -1,10 +1,13 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -13,6 +16,7 @@
 #include "core/RunDataEngine.hpp"
 #include "io/PopulationSnapshotIO.hpp"
 #include "systems/SimulationEngine.hpp"
+#include "utils/SimulationConfig.hpp"
 
 namespace {
 
@@ -36,7 +40,128 @@ std::vector<std::string> readLines(const std::filesystem::path& path) {
     return lines;
 }
 
+struct ReferenceOutputDirectory {
+    const std::filesystem::path path =
+        testTempPath("reference_run_" + std::to_string(std::random_device{}()));
+
+    ReferenceOutputDirectory() {
+        std::filesystem::create_directories(path.parent_path());
+        REQUIRE(std::filesystem::create_directory(path));
+    }
+
+    ~ReferenceOutputDirectory() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+};
+
+nlohmann::json readJson(const std::filesystem::path& path) {
+    CAPTURE(path.string());
+    std::ifstream file(path);
+    REQUIRE(file.is_open());
+    return nlohmann::json::parse(file);
+}
+
+std::vector<std::string> splitReferenceCsvRow(const std::string& line) {
+    std::vector<std::string> fields;
+    std::size_t start = 0;
+    bool quoted = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        if (line[i] == '"') {
+            quoted = !quoted;
+        } else if (line[i] == ',' && !quoted) {
+            fields.push_back(line.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    REQUIRE_FALSE(quoted);
+    fields.push_back(line.substr(start));
+    return fields;
+}
+
+double parseReferenceNumber(const std::string& field) {
+    std::size_t consumed = 0;
+    const double value = std::stod(field, &consumed);
+    REQUIRE(consumed == field.size());
+    return value;
+}
+
+void checkReferenceCsv(const std::filesystem::path& output_path,
+                       const std::filesystem::path& expected_path,
+                       const std::filesystem::path& file,
+                       std::initializer_list<std::string_view> floating_columns,
+                       bool sort_rows = false) {
+    CAPTURE(file.string());
+    auto actual = readLines(output_path / file);
+    auto expected = readLines(expected_path / file);
+    REQUIRE(actual.size() == expected.size());
+    REQUIRE(actual.size() > 1);
+    REQUIRE(actual.front() == expected.front());
+    const auto columns = splitReferenceCsvRow(expected.front());
+    if (sort_rows) {
+        // NodeID or CellID is the unique first field, so sort by that prefix.
+        std::sort(actual.begin() + 1, actual.end());
+        std::sort(expected.begin() + 1, expected.end());
+    }
+
+    for (std::size_t row = 1; row < expected.size(); ++row) {
+        CAPTURE(row, actual[row], expected[row]);
+        const auto actual_fields = splitReferenceCsvRow(actual[row]);
+        const auto expected_fields = splitReferenceCsvRow(expected[row]);
+        REQUIRE(actual_fields.size() == columns.size());
+        REQUIRE(expected_fields.size() == columns.size());
+        for (std::size_t col = 0; col < columns.size(); ++col) {
+            CAPTURE(columns[col]);
+            if (std::find(floating_columns.begin(), floating_columns.end(), columns[col]) !=
+                floating_columns.end()) {
+                CHECK(parseReferenceNumber(actual_fields[col]) ==
+                      Catch::Approx(parseReferenceNumber(expected_fields[col]))
+                          .epsilon(1e-5).margin(1e-8));
+            } else {
+                CHECK(actual_fields[col] == expected_fields[col]);
+            }
+        }
+    }
+}
+
 }  // namespace
+
+TEST_CASE("Reference run reproduces the checked-in exports", "[RunDataEngine][ReferenceRun]") {
+    const auto example_path = std::filesystem::path(CELLEVOX_SOURCE_DIR).parent_path() /
+                              "examples" / "reference_run";
+    const auto config_path = example_path / "config.json";
+    const auto expected_path = example_path / "expected";
+    ReferenceOutputDirectory output;
+    auto config = std::make_shared<SimulationConfig>(utils::fromJson(readJson(config_path)));
+    config->output_path = output.path.string();
+
+    CellEvoX::core::RunDataEngine data_engine(config, nullptr, config_path.string(), config->tau_step);
+    SimulationEngine engine(config);
+    data_engine.setRun(std::make_shared<ecs::Run>(engine.run(config->steps)));
+    data_engine.exportToCSV();
+
+    const std::filesystem::path output_path(config->output_path);
+    auto actual_metadata = readJson(output_path / "run_metadata.json");
+    auto expected_metadata = readJson(expected_path / "run_metadata.json");
+    for (const char* key : {"terminal_time", "configured_horizon"}) {
+        CAPTURE(key);
+        CHECK(actual_metadata.at(key).get<double>() ==
+              Catch::Approx(expected_metadata.at(key).get<double>()).epsilon(1e-12));
+        actual_metadata.erase(key);
+        expected_metadata.erase(key);
+    }
+    CHECK(actual_metadata == expected_metadata);
+
+    checkReferenceCsv(output_path, expected_path, "statistics/generational_statistics.csv",
+                      {"Generation", "MeanFitness", "FitnessVariance", "FitnessSkewness",
+                       "FitnessKurtosis", "MeanMutations", "MutationsVariance",
+                       "MutationsSkewness", "MutationsKurtosis"});
+    checkReferenceCsv(output_path, expected_path, "phylogeny/phylogenetic_tree.csv",
+                      {"DeathTime"}, true);
+    // The fixture uses exactly representable constant effects, so Mutations compares as text.
+    checkReferenceCsv(output_path, expected_path, "population_data/population_generation_2.csv",
+                      {"Fitness"}, true);
+}
 
 TEST_CASE("RunDataEngine exports generational stats and phylogeny CSV files", "[RunDataEngine]") {
     const auto base_output_path = testTempPath("test_run_data_engine_export_to_csv");
