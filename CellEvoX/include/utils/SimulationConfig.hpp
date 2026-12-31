@@ -183,6 +183,34 @@ inline SimulationConfig fromJson(const nlohmann::json& j) {
   SimulationConfig config;
   spdlog::info("Parsing simulation configuration from JSON");
   try {
+    // Keep these keys in sync with the web API validators in web/backend/main.py.
+    static const std::unordered_set<std::string> config_keys = {
+        "simulation_mode", "stochastic", "tau_step", "seed", "initial_population",
+        "env_capacity", "steps", "statistics_resolution", "population_statistics_res",
+        "graveyard_pruning_interval", "max_population_cutoff", "output_path",
+        "full_mutation_payload", "snapshot_full_mutation_payload", "verbosity",
+        "phylogeny_num_cells_sampling", "spatial_domain_size", "spring_constant",
+        "mech_dt", "mech_substeps", "epsilon", "mutation_effect_neutral_tolerance",
+        "mutations",
+    };
+    static const std::unordered_set<std::string> mutation_keys = {
+        "id", "is_driver", "count_model", "probability", "lambda", "effect_mode",
+        "effect", "effect_mean", "effect_std", "effect_direction", "effect_limit",
+    };
+
+    if (!j.is_object()) {
+      throw std::runtime_error("Invalid simulation config: root must be an object");
+    }
+    for (const auto& field : j.items()) {
+      if (!config_keys.contains(field.key())) {
+        throw std::runtime_error("Invalid simulation config: unknown key '" + field.key() + "'");
+      }
+    }
+    const auto mutations = j.find("mutations");
+    if (mutations == j.end() || !mutations->is_array()) {
+      throw std::runtime_error("Invalid simulation config: mutations must be an array");
+    }
+
     // The removed deterministic mode must be rejected even when a valid
     // simulation_mode is present alongside the legacy flag.
     if (j.contains("stochastic") && !j.at("stochastic").get<bool>()) {
@@ -261,7 +289,19 @@ inline SimulationConfig fromJson(const nlohmann::json& j) {
       config.mutation_effect_neutral_tolerance = j.at("mutation_effect_neutral_tolerance");
     }
 
-    for (const auto& mut : j.at("mutations")) {
+    for (const auto& entry : mutations->items()) {
+      const auto& mut = entry.value();
+      if (!mut.is_object()) {
+        throw std::runtime_error(
+            "Invalid simulation config: mutations[" + entry.key() + "] must be an object");
+      }
+      for (const auto& field : mut.items()) {
+        if (!mutation_keys.contains(field.key())) {
+          throw std::runtime_error("Invalid simulation config: mutations[" + entry.key() +
+                                   "] has unknown key '" + field.key() + "'");
+        }
+      }
+
       const auto mutation_id = mut.at("id").get<int>();
       if (mutation_id < 0 ||
           mutation_id > static_cast<int>(std::numeric_limits<uint8_t>::max())) {

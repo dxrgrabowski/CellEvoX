@@ -104,6 +104,37 @@ def test_batch_start_rejects_non_numeric_steps(client, valid_config):
     assert response.status_code == 400
 
 
+@pytest.mark.parametrize("key", ["tau_steps", "log_level"])
+def test_batch_start_rejects_unknown_top_level_key(client, valid_config, key):
+    valid_config[key] = "unexpected"
+
+    response = client.post("/api/simulation/batch/start", json={"configs": [valid_config]})
+
+    assert response.status_code == 400
+    assert f"unknown key '{key}'" in response.json()["detail"]
+
+
+def test_batch_start_rejects_unknown_mutation_key(client, valid_config):
+    valid_config["mutations"] = [
+        {"id": 0, "is_driver": True, "probability": 0.01, "effect": 0.1, "effct": 0.2}
+    ]
+
+    response = client.post("/api/simulation/batch/start", json={"configs": [valid_config]})
+
+    assert response.status_code == 400
+    assert "mutations[0] has unknown key 'effct'" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("entry", [None, [], 1])
+def test_batch_start_rejects_non_object_mutation(client, valid_config, entry):
+    valid_config["mutations"] = [entry]
+
+    response = client.post("/api/simulation/batch/start", json={"configs": [valid_config]})
+
+    assert response.status_code == 400
+    assert "mutations[0] must be an object" in response.json()["detail"]
+
+
 def test_batch_start_rejects_unreachable_statistics_resolution(client, valid_config):
     valid_config["steps"] = 1000  # 1000 * 0.005 = 5 < 10
 
@@ -203,13 +234,15 @@ def test_batch_start_rejects_non_finite_neutral_tolerance(client, valid_config, 
     assert "mutation_effect_neutral_tolerance" in response.json()["detail"]
 
 
-def test_valid_gamma_mutation_passes_batch_validation(valid_config):
+@pytest.mark.parametrize("effect_mode", ["constant", "gamma"])
+def test_retained_mutation_effect_fields_pass_batch_validation(valid_config, effect_mode):
     valid_config["mutations"] = [
         {
             "id": 0,
             "is_driver": True,
             "probability": 0.01,
-            "effect_mode": "gamma",
+            "effect_mode": effect_mode,
+            "effect": 0.1,
             "effect_mean": 0.05,
             "effect_std": 0.02,
             "effect_direction": "negative",
