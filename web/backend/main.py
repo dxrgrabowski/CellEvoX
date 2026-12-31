@@ -124,6 +124,22 @@ class RunAnalyzeRequest(BaseModel):
     threads_per_run: Optional[int] = None
 
 
+# Keep these keys in sync with utils::fromJson in CellEvoX/include/utils/SimulationConfig.hpp.
+_SIMULATION_CONFIG_KEYS = {
+    "simulation_mode", "stochastic", "tau_step", "seed", "initial_population",
+    "env_capacity", "steps", "statistics_resolution", "population_statistics_res",
+    "graveyard_pruning_interval", "max_population_cutoff", "output_path",
+    "full_mutation_payload", "snapshot_full_mutation_payload", "verbosity",
+    "phylogeny_num_cells_sampling", "spatial_domain_size", "spring_constant",
+    "mech_dt", "mech_substeps", "epsilon", "mutation_effect_neutral_tolerance",
+    "mutations",
+}
+_MUTATION_CONFIG_KEYS = {
+    "id", "is_driver", "count_model", "probability", "lambda", "effect_mode",
+    "effect", "effect_mean", "effect_std", "effect_direction", "effect_limit",
+}
+
+
 # Mirrors `kTotalMutationProbabilityTolerance` in
 # CellEvoX/include/systems/SimulationEngine.hpp: one float ulp (2^-23), the
 # most that rounding an exact-1 decimal pool to float32 can overshoot by.
@@ -161,7 +177,7 @@ def _integer_config_field(config: dict, field: str, run_index: int) -> int:
 
 
 def _validate_mutation_fields(config: dict, run_index: int) -> None:
-    """Mirror the cross-field rules enforced by the C++ config validator.
+    """Mirror the mutation keys and cross-field rules of the C++ config validator.
 
     Per-field ranges live in the config schema and are enforced by the UI, but a
     request can bypass them, so the batch API re-checks the rules that would
@@ -183,14 +199,24 @@ def _validate_mutation_fields(config: dict, run_index: int) -> None:
     if not isinstance(mutations, list):
         raise HTTPException(
             status_code=400,
-            detail=f"Run #{run_index}: mutations must be a list",
+            detail=f"Run #{run_index}: mutations must be an array",
         )
     total_bernoulli_probability = 0.0
     total_poisson_lambda = 0.0
     for position, mutation in enumerate(mutations):
-        if not isinstance(mutation, dict):
-            continue
         label = f"mutations[{position}]"
+        if not isinstance(mutation, dict):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Run #{run_index}: {label} must be an object",
+            )
+        for key in mutation:
+            if key not in _MUTATION_CONFIG_KEYS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Run #{run_index}: {label} has unknown key '{key}'",
+                )
+
         count_model = mutation.get("count_model", "bernoulli")
         if not isinstance(count_model, str) or count_model not in {"bernoulli", "poisson"}:
             raise HTTPException(
@@ -306,6 +332,12 @@ def _validate_web_batch_outputs(configs: list[dict], postprocess: str) -> None:
         )
 
     for index, config in enumerate(configs, start=1):
+        for key in config:
+            if key not in _SIMULATION_CONFIG_KEYS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Run #{index}: unknown key '{key}'",
+                )
         _validate_mutation_fields(config, index)
         steps = _integer_config_field(config, "steps", index)
         tau_step = _numeric_config_field(config, "tau_step", index)

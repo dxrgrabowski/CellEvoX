@@ -112,7 +112,9 @@ Required keys are `tau_step`, `initial_population`, `env_capacity`, `steps`,
 `stochastic: false`) is rejected with an error naming the supported modes.
 `verbosity` sets the log level: `0` is
 off, `1` warnings only, `2` (default) info. The legacy boolean `stochastic: true`
-is still accepted with a warning, while `log_level` is ignored.
+is still accepted with a warning. A configuration is a JSON object and
+`mutations` is an array of objects. The CLI and web API reject unknown keys
+at the top level and in mutation entries, naming the offending key.
 
 ### Mutation count models
 
@@ -152,8 +154,9 @@ not carry `lambda`, and a Poisson entry must not carry `probability`.
 ### Mutation effects
 
 Each entry in `mutations` accepts `effect_mode`. Omitting it means `constant`,
-which uses `effect` exactly as before. `gamma` samples one effect per mutation
-event instead:
+which uses `effect` exactly as before. Fields from either effect mode can
+remain in the entry when switching modes in the web editor. `gamma` samples
+one effect per mutation event:
 
 ```json
 {

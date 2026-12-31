@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_exception.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
@@ -157,6 +158,60 @@ nlohmann::json gammaMutationConfig() {
 
 }  // namespace
 
+TEST_CASE("SimulationConfig rejects unknown JSON keys", "[SimulationConfig][Correctness]") {
+    using Catch::Matchers::ContainsSubstring;
+    using Catch::Matchers::MessageMatches;
+
+    auto invalid = gammaMutationConfig();
+    SECTION("Unexpected top-level key") {
+        invalid["tau_steps"] = 0.005;
+        REQUIRE_THROWS_MATCHES(utils::fromJson(invalid), std::runtime_error,
+                               MessageMatches(ContainsSubstring("unknown key 'tau_steps'")));
+    }
+    SECTION("Removed log_level key") {
+        invalid["log_level"] = "debug";
+        REQUIRE_THROWS_MATCHES(utils::fromJson(invalid), std::runtime_error,
+                               MessageMatches(ContainsSubstring("unknown key 'log_level'")));
+    }
+    SECTION("Unexpected mutation key") {
+        invalid["mutations"][0]["effct"] = 0.1;
+        REQUIRE_THROWS_MATCHES(utils::fromJson(invalid), std::runtime_error,
+                               MessageMatches(ContainsSubstring("unknown key 'effct'")));
+    }
+}
+
+TEST_CASE("SimulationConfig rejects invalid JSON shapes", "[SimulationConfig][Correctness]") {
+    using Catch::Matchers::ContainsSubstring;
+    using Catch::Matchers::MessageMatches;
+
+    SECTION("Root is not an object") {
+        REQUIRE_THROWS_MATCHES(utils::fromJson(nlohmann::json::array()), std::runtime_error,
+                               MessageMatches(ContainsSubstring("root must be an object")));
+    }
+    SECTION("Mutations is not an array") {
+        auto invalid = gammaMutationConfig();
+        invalid["mutations"] = nlohmann::json::object();
+        REQUIRE_THROWS_MATCHES(utils::fromJson(invalid), std::runtime_error,
+                               MessageMatches(ContainsSubstring("mutations must be an array")));
+    }
+    SECTION("Mutation entry is not an object") {
+        auto invalid = gammaMutationConfig();
+        invalid["mutations"].push_back(nullptr);
+        REQUIRE_THROWS_MATCHES(utils::fromJson(invalid), std::runtime_error,
+                               MessageMatches(ContainsSubstring("mutations[1] must be an object")));
+    }
+}
+
+TEST_CASE("SimulationConfig parses checked-in configs", "[SimulationConfig]") {
+    const auto filename = GENERATE("quick_config.json", "config.json",
+                                   "example_config.json", "test_config.json");
+    const auto path = std::filesystem::path(CELLEVOX_SOURCE_DIR).parent_path() / filename;
+    CAPTURE(path.string());
+    std::ifstream input(path);
+    REQUIRE(input.is_open());
+    REQUIRE_NOTHROW(utils::fromJson(nlohmann::json::parse(input)));
+}
+
 TEST_CASE("SimulationConfig parses gamma mutation effects", "[SimulationConfig][Gamma]") {
     auto config = utils::fromJson(gammaMutationConfig());
 
@@ -174,6 +229,18 @@ TEST_CASE("SimulationConfig parses gamma mutation effects", "[SimulationConfig][
     auto positive = gammaMutationConfig();
     positive["mutations"][0]["effect_direction"] = "positive";
     REQUIRE(utils::fromJson(positive).mutations[0].directionSign() == Catch::Approx(1.0));
+}
+
+TEST_CASE("SimulationConfig accepts fields retained when switching mutation effect modes",
+          "[SimulationConfig][Gamma]") {
+    auto json = gammaMutationConfig();
+    json["mutations"][0]["effect"] = 0.1;
+    REQUIRE(utils::fromJson(json).mutations[0].effect_mode == MutationEffectMode::Gamma);
+
+    json["mutations"][0]["effect_mode"] = "constant";
+    const auto config = utils::fromJson(json);
+    REQUIRE(config.mutations[0].effect_mode == MutationEffectMode::Constant);
+    REQUIRE(config.mutations[0].effect == Catch::Approx(0.1f));
 }
 
 TEST_CASE("SimulationConfig rejects invalid gamma mutation effects",

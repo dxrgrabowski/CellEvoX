@@ -159,10 +159,11 @@ export function extractBatchImportItems(raw: unknown, fallbackName: string): Bat
 
   if (Array.isArray(raw.runs)) {
     return raw.runs.filter(isRecord).flatMap((run, index) => {
-      const name = typeof run.name === 'string' ? run.name : `${fallbackName} #${index + 1}`;
+      const { name: runName, ...inlineConfig } = run;
+      const name = typeof runName === 'string' ? runName : `${fallbackName} #${index + 1}`;
       if (isRecord(run.config)) return [{ name, config: run.config }];
       if (typeof run.path === 'string') return [];
-      return [{ name, config: run }];
+      return [{ name, config: inlineConfig }];
     });
   }
 
