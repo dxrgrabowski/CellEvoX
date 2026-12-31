@@ -665,18 +665,18 @@ void SimulationEngine3DCapacity::takeStatSnapshot() {
   const double fitness_variance = raw_fitness_second - mean_fitness * mean_fitness;
   const double mutations_variance = raw_mutations_second - mean_mutations * mean_mutations;
 
-  const double fitness_skewness =
+  const double fitness_third_central_moment =
       raw_fitness_third - 3.0 * mean_fitness * raw_fitness_second +
       2.0 * std::pow(mean_fitness, 3);
-  const double fitness_kurtosis =
+  const double fitness_fourth_central_moment =
       raw_fitness_fourth - 4.0 * mean_fitness * raw_fitness_third +
       6.0 * mean_fitness * mean_fitness * raw_fitness_second -
       3.0 * std::pow(mean_fitness, 4);
 
-  const double mutations_skewness =
+  const double mutations_third_central_moment =
       raw_mutations_third - 3.0 * mean_mutations * raw_mutations_second +
       2.0 * std::pow(mean_mutations, 3);
-  const double mutations_kurtosis =
+  const double mutations_fourth_central_moment =
       raw_mutations_fourth - 4.0 * mean_mutations * raw_mutations_third +
       6.0 * mean_mutations * mean_mutations * raw_mutations_second -
       3.0 * std::pow(mean_mutations, 4);
@@ -687,10 +687,10 @@ void SimulationEngine3DCapacity::takeStatSnapshot() {
                                       mean_mutations,
                                       mutations_variance,
                                       living_cells_count,
-                                      fitness_skewness,
-                                      fitness_kurtosis,
-                                      mutations_skewness,
-                                      mutations_kurtosis});
+                                      fitness_third_central_moment,
+                                      fitness_fourth_central_moment,
+                                      mutations_third_central_moment,
+                                      mutations_fourth_central_moment});
 }
 
 void SimulationEngine3DCapacity::takePopulationSnapshot() {

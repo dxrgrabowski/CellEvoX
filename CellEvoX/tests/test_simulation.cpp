@@ -1424,6 +1424,44 @@ inline bool snapshot_within_domain(
     });
 }
 
+TEST_CASE("Simulation snapshots report unstandardized third and fourth central moments",
+          "[Correctness][CentralMoments]") {
+    const bool spatial = GENERATE(false, true);
+    const bool with_mutation = GENERATE(false, true);
+    CAPTURE(spatial, with_mutation);
+
+    auto config = std::make_shared<SimulationConfig>();
+    config->sim_type = spatial ? SimulationType::SPATIAL_3D_CAPACITY
+                               : SimulationType::STOCHASTIC_TAU_LEAP;
+    config->tau_step = 1.0;
+    config->seed = 3;
+    config->initial_population = 3;
+    config->env_capacity = 100;
+    config->steps = 1;
+    config->popul_res = 2;
+    config->verbosity = 0;
+    config->output_path = testTempString("test_sim_central_moments");
+    if (with_mutation) {
+        config->mutations.push_back({0.5f, 1.0f, 1, true});
+    }
+    std::filesystem::create_directories(std::filesystem::path(config->output_path) / "statistics");
+
+    // At this seed exactly one founder divides and the other two survive.
+    // With mutation enabled one daughter has fitness 1.5 and one mutation.
+    // The other three cells retain fitness 1.0 and zero mutations in both cases.
+    const auto run = spatial ? SimulationEngine3DCapacity(config).run(1)
+                             : SimulationEngine(config).run(1);
+    REQUIRE(run.generational_stat_report.size() == 1);
+    const auto& stat = run.generational_stat_report.front();
+    REQUIRE(stat.total_living_cells == 4);
+    CHECK(stat.fitness_variance == (with_mutation ? 3.0 / 64.0 : 0.0));
+    CHECK(stat.mutations_variance == (with_mutation ? 3.0 / 16.0 : 0.0));
+    CHECK(stat.fitness_third_central_moment == (with_mutation ? 3.0 / 256.0 : 0.0));
+    CHECK(stat.fitness_fourth_central_moment == (with_mutation ? 21.0 / 4096.0 : 0.0));
+    CHECK(stat.mutations_third_central_moment == (with_mutation ? 3.0 / 32.0 : 0.0));
+    CHECK(stat.mutations_fourth_central_moment == (with_mutation ? 21.0 / 256.0 : 0.0));
+}
+
 TEST_CASE("Algorithmic Correctness Baseline", "[Correctness]") {
     auto config = std::make_shared<SimulationConfig>();
     config->sim_type = SimulationType::STOCHASTIC_TAU_LEAP;
@@ -1477,10 +1515,10 @@ TEST_CASE("Algorithmic Correctness Baseline", "[Correctness]") {
                     {"mean_mutations", stat.mean_mutations},
                     {"mutations_variance", stat.mutations_variance},
                     {"total_living_cells", stat.total_living_cells},
-                    {"fitness_skewness", stat.fitness_skewness},
-                    {"fitness_kurtosis", stat.fitness_kurtosis},
-                    {"mutations_skewness", stat.mutations_skewness},
-                    {"mutations_kurtosis", stat.mutations_kurtosis}
+                    {"fitness_third_central_moment", stat.fitness_third_central_moment},
+                    {"fitness_fourth_central_moment", stat.fitness_fourth_central_moment},
+                    {"mutations_third_central_moment", stat.mutations_third_central_moment},
+                    {"mutations_fourth_central_moment", stat.mutations_fourth_central_moment}
                 });
             }
             std::filesystem::create_directories(std::filesystem::path(baseline_path).parent_path());
@@ -1511,10 +1549,14 @@ TEST_CASE("Algorithmic Correctness Baseline", "[Correctness]") {
         require_approx(actual.mean_mutations, expected["mean_mutations"].get<double>());
         require_approx(actual.mutations_variance, expected["mutations_variance"].get<double>());
         REQUIRE(actual.total_living_cells == expected["total_living_cells"].get<size_t>());
-        require_approx(actual.fitness_skewness, expected["fitness_skewness"].get<double>());
-        require_approx(actual.fitness_kurtosis, expected["fitness_kurtosis"].get<double>());
-        require_approx(actual.mutations_skewness, expected["mutations_skewness"].get<double>());
-        require_approx(actual.mutations_kurtosis, expected["mutations_kurtosis"].get<double>());
+        require_approx(actual.fitness_third_central_moment,
+                       expected["fitness_third_central_moment"].get<double>());
+        require_approx(actual.fitness_fourth_central_moment,
+                       expected["fitness_fourth_central_moment"].get<double>());
+        require_approx(actual.mutations_third_central_moment,
+                       expected["mutations_third_central_moment"].get<double>());
+        require_approx(actual.mutations_fourth_central_moment,
+                       expected["mutations_fourth_central_moment"].get<double>());
     }
 }
 
@@ -1574,6 +1616,10 @@ TEST_CASE("SimulationEngine3DCapacity matches non-spatial population events", "[
         require_approx(lhs.fitness_variance, rhs.fitness_variance);
         require_approx(lhs.mean_mutations, rhs.mean_mutations);
         require_approx(lhs.mutations_variance, rhs.mutations_variance);
+        require_approx(lhs.fitness_third_central_moment, rhs.fitness_third_central_moment);
+        require_approx(lhs.fitness_fourth_central_moment, rhs.fitness_fourth_central_moment);
+        require_approx(lhs.mutations_third_central_moment, rhs.mutations_third_central_moment);
+        require_approx(lhs.mutations_fourth_central_moment, rhs.mutations_fourth_central_moment);
         REQUIRE(lhs.total_living_cells == rhs.total_living_cells);
     }
 

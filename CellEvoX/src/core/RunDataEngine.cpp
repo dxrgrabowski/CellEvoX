@@ -495,18 +495,19 @@ void RunDataEngine::exportToCSV() {
       std::cerr << "Cannot open file: " << statFilename << std::endl;
     } else {
       // Write header row with all fields
-      file << "Generation,TotalLivingCells,MeanFitness,FitnessVariance,FitnessSkewness,"
-              "FitnessKurtosis,"
-           << "MeanMutations,MutationsVariance,MutationsSkewness,MutationsKurtosis\n";
+      file << "Generation,TotalLivingCells,MeanFitness,FitnessVariance,"
+              "FitnessThirdCentralMoment,FitnessFourthCentralMoment,"
+              "MeanMutations,MutationsVariance,"
+              "MutationsThirdCentralMoment,MutationsFourthCentralMoment\n";
 
       // Write data rows
       for (size_t generation = 0; generation < run->generational_stat_report.size(); ++generation) {
         const auto& stat = run->generational_stat_report[generation];
         file << stat.tau << "," << stat.total_living_cells << "," << stat.mean_fitness << ","
-             << stat.fitness_variance << "," << stat.fitness_skewness << ","
-             << stat.fitness_kurtosis << "," << stat.mean_mutations << ","
-             << stat.mutations_variance << "," << stat.mutations_skewness << ","
-             << stat.mutations_kurtosis << "\n";
+             << stat.fitness_variance << "," << stat.fitness_third_central_moment << ","
+             << stat.fitness_fourth_central_moment << "," << stat.mean_mutations << ","
+             << stat.mutations_variance << "," << stat.mutations_third_central_moment << ","
+             << stat.mutations_fourth_central_moment << "\n";
       }
 
       file.close();
@@ -703,12 +704,12 @@ std::vector<StatSnapshot> RunDataEngine::loadGenerationalStatsFromCsv() const {
       snapshot.total_living_cells = static_cast<size_t>(std::stoull(fields[1]));
       snapshot.mean_fitness = std::stod(fields[2]);
       snapshot.fitness_variance = std::stod(fields[3]);
-      snapshot.fitness_skewness = std::stod(fields[4]);
-      snapshot.fitness_kurtosis = std::stod(fields[5]);
+      snapshot.fitness_third_central_moment = std::stod(fields[4]);
+      snapshot.fitness_fourth_central_moment = std::stod(fields[5]);
       snapshot.mean_mutations = std::stod(fields[6]);
       snapshot.mutations_variance = std::stod(fields[7]);
-      snapshot.mutations_skewness = std::stod(fields[8]);
-      snapshot.mutations_kurtosis = std::stod(fields[9]);
+      snapshot.mutations_third_central_moment = std::stod(fields[8]);
+      snapshot.mutations_fourth_central_moment = std::stod(fields[9]);
       stats.push_back(snapshot);
     } catch (const std::exception& e) {
       spdlog::warn("Skipping unparsable row {} in {}: {}", line_number, csv_path, e.what());
@@ -763,15 +764,15 @@ void RunDataEngine::plotFitnessStatistics() {
   std::vector<double> generations;
   std::vector<double> mean_fitness;
   std::vector<double> fitness_variance;
-  std::vector<double> fitness_skewness;
-  std::vector<double> fitness_kurtosis;
+  std::vector<double> fitness_third_central_moment;
+  std::vector<double> fitness_fourth_central_moment;
 
   for (const auto& snapshot : stats) {
     generations.push_back(snapshot.tau);
     mean_fitness.push_back(snapshot.mean_fitness);
     fitness_variance.push_back(snapshot.fitness_variance);
-    fitness_skewness.push_back(snapshot.fitness_skewness);
-    fitness_kurtosis.push_back(snapshot.fitness_kurtosis);
+    fitness_third_central_moment.push_back(snapshot.fitness_third_central_moment);
+    fitness_fourth_central_moment.push_back(snapshot.fitness_fourth_central_moment);
   }
 
   plt::figure_size(800, 600);
@@ -795,23 +796,23 @@ void RunDataEngine::plotFitnessStatistics() {
   plt::close();
 
   plt::figure_size(800, 600);
-  plt::plot(generations, fitness_skewness, {{"label", "Fitness Skewness"}});
+  plt::plot(generations, fitness_third_central_moment, {{"label", "Fitness Third Central Moment"}});
   plt::xlabel("Generation");
-  plt::ylabel("Skewness");
-  plt::title("Fitness Skewness Over Generations");
+  plt::ylabel("Third Central Moment");
+  plt::title("Fitness Third Central Moment Over Generations");
   plt::legend();
   plt::grid(true);
-  plt::save(output_dir + "general_plots/fitness_skewness_over_generations.png");
+  plt::save(output_dir + "general_plots/fitness_third_central_moment_over_generations.png");
   plt::close();
 
   plt::figure_size(800, 600);
-  plt::plot(generations, fitness_kurtosis, {{"label", "Fitness Kurtosis"}});
+  plt::plot(generations, fitness_fourth_central_moment, {{"label", "Fitness Fourth Central Moment"}});
   plt::xlabel("Generation");
-  plt::ylabel("Kurtosis");
-  plt::title("Fitness Kurtosis Over Generations");
+  plt::ylabel("Fourth Central Moment");
+  plt::title("Fitness Fourth Central Moment Over Generations");
   plt::legend();
   plt::grid(true);
-  plt::save(output_dir + "general_plots/fitness_kurtosis_over_generations.png");
+  plt::save(output_dir + "general_plots/fitness_fourth_central_moment_over_generations.png");
   plt::close();
 }
 
@@ -827,15 +828,15 @@ void RunDataEngine::plotMutationsStatistics() {
   std::vector<double> generations;
   std::vector<double> mean_mutations;
   std::vector<double> mutations_variance;
-  std::vector<double> mutations_skewness;
-  std::vector<double> mutations_kurtosis;
+  std::vector<double> mutations_third_central_moment;
+  std::vector<double> mutations_fourth_central_moment;
 
   for (const auto& snapshot : stats) {
     generations.push_back(snapshot.tau);
     mean_mutations.push_back(snapshot.mean_mutations);
     mutations_variance.push_back(snapshot.mutations_variance);
-    mutations_skewness.push_back(snapshot.mutations_skewness);
-    mutations_kurtosis.push_back(snapshot.mutations_kurtosis);
+    mutations_third_central_moment.push_back(snapshot.mutations_third_central_moment);
+    mutations_fourth_central_moment.push_back(snapshot.mutations_fourth_central_moment);
   }
 
   plt::figure_size(800, 600);
@@ -858,26 +859,28 @@ void RunDataEngine::plotMutationsStatistics() {
   plt::save(output_dir + "general_plots/mutations_variance_over_generations.png");
   plt::close();
 
-  // Plot Mutations Skewness
+  // Plot Mutations Third Central Moment
   plt::figure_size(800, 600);
-  plt::plot(generations, mutations_skewness, {{"label", "Mutations Skewness"}});
+  plt::plot(generations, mutations_third_central_moment,
+            {{"label", "Mutation Count Third Central Moment"}});
   plt::xlabel("Generation");
-  plt::ylabel("Skewness");
-  plt::title("Mutations Skewness Over Generations");
+  plt::ylabel("Third Central Moment");
+  plt::title("Mutation Count Third Central Moment Over Generations");
   plt::legend();
   plt::grid(true);
-  plt::save(output_dir + "general_plots/mutations_skewness_over_generations.png");
+  plt::save(output_dir + "general_plots/mutations_third_central_moment_over_generations.png");
   plt::close();
 
-  // Plot Mutations Kurtosis
+  // Plot Mutations Fourth Central Moment
   plt::figure_size(800, 600);
-  plt::plot(generations, mutations_kurtosis, {{"label", "Mutations Kurtosis"}});
+  plt::plot(generations, mutations_fourth_central_moment,
+            {{"label", "Mutation Count Fourth Central Moment"}});
   plt::xlabel("Generation");
-  plt::ylabel("Kurtosis");
-  plt::title("Mutations Kurtosis Over Generations");
+  plt::ylabel("Fourth Central Moment");
+  plt::title("Mutation Count Fourth Central Moment Over Generations");
   plt::legend();
   plt::grid(true);
-  plt::save(output_dir + "general_plots/mutations_kurtosis_over_generations.png");
+  plt::save(output_dir + "general_plots/mutations_fourth_central_moment_over_generations.png");
   plt::close();
 }
 

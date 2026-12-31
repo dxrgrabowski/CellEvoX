@@ -113,11 +113,16 @@ CellID,ParentID,Fitness,MutationCount,Mutations,X,Y,Z,PositionValid,SpatialDimen
 `statistics/generational_statistics.csv` has one row per recorded generation:
 
 ```
-Generation,TotalLivingCells,MeanFitness,FitnessVariance,FitnessSkewness,FitnessKurtosis,MeanMutations,MutationsVariance,MutationsSkewness,MutationsKurtosis
+Generation,TotalLivingCells,MeanFitness,FitnessVariance,FitnessThirdCentralMoment,FitnessFourthCentralMoment,MeanMutations,MutationsVariance,MutationsThirdCentralMoment,MutationsFourthCentralMoment
 ```
 
 `Generation` stores the simulation time (`tau`) of the sample, not an integer
 generation index.
+
+The `*ThirdCentralMoment` (μ₃) and `*FourthCentralMoment` (μ₄) columns store the
+unstandardized central moments E[(X − μ)³] and E[(X − μ)⁴], respectively. These
+values differ from standardized skewness and kurtosis, which divide by powers
+of the standard deviation.
 
 `statistics/memory_log.csv` is appended during the run:
 
